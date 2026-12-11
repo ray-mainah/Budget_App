@@ -175,6 +175,25 @@ def get_client():
     return anthropic.Anthropic()
 
 
+def ask_claude(client, prompt):
+    """Send one prompt and return the text of the reply.
+
+    Current Claude models think before answering, so the response starts with a
+    thinking block - read the text blocks instead of content[0]."""
+    resp = client.messages.create(
+        model=MODEL,
+        max_tokens=16000,  # room for thinking + answer; small caps cut the answer off
+        output_config={"effort": "low"},  # these are simple tasks; keeps it fast and cheap
+        messages=[{"role": "user", "content": prompt}],
+    )
+    if resp.stop_reason == "refusal":
+        raise RuntimeError("Claude declined this request.")
+    text = "".join(b.text for b in resp.content if b.type == "text").strip()
+    if not text:
+        raise RuntimeError(f"Claude returned no answer (stop reason: {resp.stop_reason}).")
+    return text
+
+
 def extract_json(text):
     match = re.search(r"\{.*\}", text, re.DOTALL)
     return json.loads(match.group(0)) if match else {}
@@ -195,10 +214,8 @@ def llm_categorize(descriptions, categories):
             "category. Use 'Other' if unsure.\n\n" + json.dumps(batch, ensure_ascii=False)
         )
         try:
-            resp = client.messages.create(
-                model=MODEL, max_tokens=2000, messages=[{"role": "user", "content": prompt}]
-            )
-            for desc, cat in extract_json(resp.content[0].text).items():
+            text = ask_claude(client, prompt)
+            for desc, cat in extract_json(text).items():
                 results[desc] = cat if cat in categories else "Other"
         except Exception as e:
             print(f"  (AI categorization failed for a batch: {e})")
@@ -277,10 +294,8 @@ def ai_adjust_weights(weights, income, notes):
         "object mapping each category to a positive number."
     )
     try:
-        resp = client.messages.create(
-            model=MODEL, max_tokens=500, messages=[{"role": "user", "content": prompt}]
-        )
-        new = extract_json(resp.content[0].text)
+        text = ask_claude(client, prompt)
+        new = extract_json(text)
         adjusted = {c: float(new.get(c, w)) for c, w in weights.items()}
         if all(v > 0 for v in adjusted.values()):
             return adjusted
@@ -536,10 +551,7 @@ def ask_about_report(report_text, question, config):
         "Answer using only the numbers in the report. Be concise and practical. "
         "If the report doesn't contain enough to answer, say what's missing."
     )
-    resp = client.messages.create(
-        model=MODEL, max_tokens=600, messages=[{"role": "user", "content": prompt}]
-    )
-    return resp.content[0].text
+    return ask_claude(client, prompt)
 
 
 def get_advice(report_text, config):
@@ -554,10 +566,7 @@ def get_advice(report_text, config):
         "at risk of going over, anything unusual, and one concrete change for the rest of "
         "this month. Be concise and don't invent numbers that aren't in the report."
     )
-    resp = client.messages.create(
-        model=MODEL, max_tokens=800, messages=[{"role": "user", "content": prompt}]
-    )
-    return resp.content[0].text
+    return ask_claude(client, prompt)
 
 
 def cmd_track(args):
